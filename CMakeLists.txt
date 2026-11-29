@@ -61,6 +61,31 @@ option(BUILD_GUI    "构建桌面 GUI（Dear ImGui + GLFW，MIT/zlib）" OFF)
 # SQLite 用官方 amalgamation 自建静态库（third_party/sqlite3），
 # 原因见该目录 CMakeLists.txt 头部注释（vcpkg sqlite3 端口的 RC1107 问题）。
 find_package(nlohmann_json CONFIG REQUIRED)
+# libharu 压缩流依赖 zlib。必须在 vcpkg 安装目录内查找——本机构建树的
+# CMAKE_COMMAND 是 MSYS2 的 cmake，其 FindZLIB 会先撞上 MSYS 自带 zlib
+# （mingw32 头与 MSVC 运行时不兼容，实测编译炸 corecrt.h）。
+if(DEFINED VCPKG_TARGET_TRIPLET)
+  find_package(ZLIB REQUIRED
+    PATHS "${CMAKE_BINARY_DIR}/vcpkg_installed/${VCPKG_TARGET_TRIPLET}"
+    NO_DEFAULT_PATH)
+else()
+  find_package(ZLIB REQUIRED)
+endif()
+
+# ---------- libharu（PDF 直出，第五批；Zlib 许可，见 third_party/libharu/LICENSE）----------
+# tarball v2.4.6 sha256 dce4a88d...b4b4b（api.github.com tarball 端点固定取回）。
+# hpdf_config.h 手写最小集（上游用 .cmake.in 生成，这里只需要 ZLIB 有无）；
+# 静态库无 HPDF_DLL → 调用约定默认 cdecl，不踩 HPDF_STDCALL。
+set(LIBHARU_DIR ${PROJECT_SOURCE_DIR}/third_party/libharu)
+file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/generated/libharu)
+file(WRITE ${CMAKE_BINARY_DIR}/generated/libharu/hpdf_config.h
+     "#define LIBHPDF_HAVE_ZLIB 1\n")
+file(GLOB LIBHARU_SOURCES CONFIGURE_DEPENDS "${LIBHARU_DIR}/src/*.c")
+add_library(hpdf STATIC ${LIBHARU_SOURCES})
+target_include_directories(hpdf
+  PRIVATE ${LIBHARU_DIR}/include ${CMAKE_BINARY_DIR}/generated/libharu)
+target_compile_definitions(hpdf PRIVATE LIBHPDF_HAVE_ZLIB)
+target_link_libraries(hpdf PRIVATE ZLIB::ZLIB)
 
 add_subdirectory(third_party/sqlite3)
 

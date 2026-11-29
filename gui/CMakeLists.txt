@@ -67,6 +67,7 @@ add_executable(genealogy-gui WIN32
   src/font.cpp
   src/file_browser.cpp
   src/panels/person_card.cpp
+  src/panels/portrait_view.cpp
   src/panels/new_person_panel.cpp
   src/panels/new_person_panel_state.cpp
   src/panels/person_card_state.cpp
@@ -100,6 +101,7 @@ add_executable(genealogy-gui WIN32
 
 target_include_directories(genealogy-gui
   PRIVATE ${PROJECT_SOURCE_DIR}/gui/include
+    ${PROJECT_SOURCE_DIR}/third_party/stb
 )
 
 target_link_libraries(genealogy-gui
@@ -129,6 +131,7 @@ if(BUILD_TESTS)
     ${PROJECT_SOURCE_DIR}/gui/src/db_switch.cpp
     ${PROJECT_SOURCE_DIR}/gui/src/file_browser.cpp
     ${PROJECT_SOURCE_DIR}/gui/src/panels/person_card.cpp
+    src/panels/portrait_view.cpp
     ${PROJECT_SOURCE_DIR}/gui/src/panels/person_card_state.cpp
     ${PROJECT_SOURCE_DIR}/gui/src/panels/new_person_panel.cpp
     ${PROJECT_SOURCE_DIR}/gui/src/panels/new_person_panel_state.cpp
@@ -161,6 +164,7 @@ if(BUILD_TESTS)
   )
   target_include_directories(genealogy-gui-tests
     PRIVATE ${PROJECT_SOURCE_DIR}/gui/include
+      ${PROJECT_SOURCE_DIR}/third_party/stb
   )
   target_link_libraries(genealogy-gui-tests
     PRIVATE

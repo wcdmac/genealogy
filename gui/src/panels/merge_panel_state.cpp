@@ -2,6 +2,7 @@
 
 #include <genealogy/gui/panels/merge_panel.hpp>
 
+#include <genealogy/io/backup_service.hpp>
 #include <genealogy/service/merge_service.hpp>
 
 namespace genealogy::gui {
@@ -42,6 +43,37 @@ bool MergePanel::merge(DbSession& session, const std::string& backup_dir,
   if (!scan(session, &scan_why))
     state_.set_status("合并成功，但重扫重复列表失败: " + scan_why, true);
   return true;  // 合并后重新检测
+}
+
+bool MergePanel::undo_merge(DbSession& session, std::string* why) {
+  if (backup_path_.empty()) {
+    *why = "没有可撤销的合并记录";
+    return false;
+  }
+  std::error_code ec;
+  if (!std::filesystem::exists(backup_path_, ec)) {
+    *why = "合并前快照已不存在: " + backup_path_;
+    return false;
+  }
+  const std::string path = session.path();
+  // 与 BackupPanel::restore_and_reopen 同一序列：先停后台线程并清
+  // 面板缓存，再关库释放 Windows 文件锁
+  if (state_.before_db_close) state_.before_db_close();
+  session.close();
+  auto r = genealogy::io::restore_database(backup_path_, path, false);
+  if (!r) {
+    *why = r.error().message();
+    std::string reopen_why;
+    if (session.open(path, &reopen_why) && state_.after_db_open)
+      state_.after_db_open(path);  // 失败也尽量恢复可用会话
+    return false;
+  }
+  if (!session.open(path, why)) return false;
+  state_.db_path = path;
+  if (state_.after_db_open) state_.after_db_open(path);
+  backup_path_.clear();  // 撤销完成，快照保留在磁盘供再撤销一次
+  state_.set_status("合并已撤销，库已恢复到合并前快照");
+  return true;
 }
 
 void MergePanel::clear() {

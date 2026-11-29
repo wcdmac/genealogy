@@ -26,7 +26,11 @@ class MergePanel : public Panel {
                const std::string& loser, std::string* why);
   bool merge(DbSession& session, const std::string& backup_dir,
              std::string* why);
+  // 撤销上次合并（第五批）：从合并前自动快照恢复整库（关库→恢复→重开）。
+  // 快照缺失（旧记录/快照被删）时明确拒绝。
+  bool undo_merge(DbSession& session, std::string* why);
   void clear();
+  bool can_undo() const { return !backup_path_.empty(); }
 
   const std::vector<DuplicatePair>& pairs() const { return pairs_; }
   const std::vector<MergeConflict>& conflicts() const { return conflicts_; }
@@ -40,6 +44,7 @@ class MergePanel : public Panel {
   std::vector<MergeConflict> conflicts_;
   int selected_ = -1;
   std::string backup_path_;
+  bool undo_armed_ = false;
 };
 
 }  // namespace genealogy::gui

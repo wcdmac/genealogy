@@ -50,6 +50,10 @@ class AttachmentService {
 
   // 附件内容实际路径（不存在则空）
   std::filesystem::path content_path(const std::string& sha256) const;
+  // 附件内容路径的公开入口（GUI 照片显示用；sha 校验同 content_path）
+  std::filesystem::path content_path_of(const Attachment& a) const {
+    return content_path(a.sha256);
+  }
 
  private:
   Database* db_;

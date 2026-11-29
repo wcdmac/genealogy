@@ -158,6 +158,8 @@ target_sources(genealogy-core
   src/calendar/era_tables.cpp
   src/io/gedcom.cpp
   src/io/book_html.cpp
+  src/io/book_pdf.cpp
+  src/io/gedcom_persist.cpp
   src/io/chart_svg.cpp
   src/io/wufu_matrix.cpp
   src/io/markup.cpp
@@ -187,6 +189,8 @@ target_include_directories(genealogy-core
     $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/generated>
   PRIVATE
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
+    $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/third_party/libharu/include>
+    $<BUILD_INTERFACE:${CMAKE_BINARY_DIR}/generated/libharu>
 )
 
 # 注意：spdlog/fmt 暂不引入——M0 核心零日志调用，且本机 VS2026 + SDK 26100
@@ -201,6 +205,7 @@ target_link_libraries(genealogy-core
     nlohmann_json::nlohmann_json
   PRIVATE
     genealogy-sqlite3
+    hpdf
 )
 
 if(BUILD_TESTS)

@@ -31,6 +31,8 @@
 #include <genealogy/io/book_html.hpp>
 #include <genealogy/io/chart_svg.hpp>
 #include <genealogy/io/layout_svg.hpp>
+#include <genealogy/io/book_pdf.hpp>
+#include <genealogy/io/gedcom_persist.hpp>
 #include <genealogy/io/page_layout.hpp>
 #include <genealogy/io/markup.hpp>
 #include <genealogy/lineage/mourning.hpp>
@@ -92,59 +94,15 @@ void write_file(const std::string& path, const std::string& text, bool* ok) {
   *ok = static_cast<bool>(out);
 }
 
-// 逐条落库，返回失败信息（空 = 全部成功）
-std::string persist(Database& db, io::ImportResult& r, int* created) {
-  // 整份导入一个事务：服务层每条 INSERT 自成事务，WAL 下每次提交一次
-  // fsync（本机约 50 ms），1 万条要跑好几分钟。包进一个事务后是毫秒级。
-  // 顺带补齐导入的原子性——中途失败不留半套谱。
-  Transaction tx(db);
-  if (tx.error()) {
-    return "开启导入事务失败: " + tx.error()->to_string();
+// 逐条落库：抽到 core（io::persist_import），GUI 导入入口共用同一
+// 事务语义，避免两份实现漂移（第五批）。
+static std::string persist(Database& db, io::ImportResult& r, int* created) {
+  auto made = io::persist_import(db, r);
+  if (!made) {
+    *created = 0;
+    return made.error().message();
   }
-
-  PlaceService places(db);
-  PersonService persons(db);
-  UnionService unions(db);
-  EventService events(db);
-  SourceService sources(db);
-  CitationService citations(db);
-  *created = 0;
-
-  for (const auto& pl : r.places) {
-    auto made = places.create_place(pl);
-    if (!made) return "建地点失败: " + made.error().to_string();
-    ++*created;
-  }
-  for (const auto& p : io::order_by_dependency(r.persons)) {
-    auto made = persons.create_person(p);
-    if (!made) return "建人物失败(" + p.family_name + p.given_name + "): " +
-                     made.error().to_string();
-    ++*created;
-  }
-  for (const auto& u : r.unions) {
-    auto made = unions.create_union(u);
-    if (!made) return "建婚姻结合失败: " + made.error().to_string();
-    ++*created;
-  }
-  for (const auto& e : r.events) {
-    auto made = events.create_event(e);
-    if (!made) return "建事件失败: " + made.error().to_string();
-    ++*created;
-  }
-  // 出处链（M7.5）：来源先于引用（citation.source_id 外键）
-  for (const auto& s : r.sources) {
-    auto made = sources.create_source(s);
-    if (!made) return "建来源失败: " + made.error().to_string();
-    ++*created;
-  }
-  for (const auto& c : r.citations) {
-    auto made = citations.create_citation(c);
-    if (!made) return "建证据引用失败: " + made.error().to_string();
-    ++*created;
-  }
-  if (auto c = tx.commit(); !c) {
-    return "提交导入事务失败: " + c.error().to_string();
-  }
+  *created = *made;
   return {};
 }
 
@@ -1118,7 +1076,11 @@ int cmd_export_layout(const std::vector<std::string>& args,
       ("body-size", "正文字号覆盖（如 22pt），无需改预设 JSON",
        cxxopts::value<std::string>()->default_value(""))
       ("volume", "卷次", cxxopts::value<std::string>()->default_value(""))
-      ("out", "输出 SVG（多页时写 foo-pN.svg）", cxxopts::value<std::string>());
+      ("out", "输出 SVG（多页时写 foo-pN.svg）", cxxopts::value<std::string>())
+      ("pdf", "输出 PDF（libharu 直出，--out 需 .pdf）",
+       cxxopts::value<bool>()->default_value("false")),
+      ("font-dir", "TTF 字体目录（PDF 嵌入用，缺省 assets/fonts）",
+       cxxopts::value<std::string>());
   const auto r = parse_args(opts, args);
   if (!r.count("source")) {
     std::cerr << "用法错误: genea io export layout --source <标记文本> [--preset ...]\n";
@@ -1158,6 +1120,61 @@ int cmd_export_layout(const std::vector<std::string>& args,
   std::vector<std::vector<io::MarkupNode>> pages;
   for (const auto& pg : paged->pages) pages.push_back(pg.nodes);
   if (pages.empty()) pages.emplace_back();
+
+  // PDF 直出（第五批）：同一分页产物交 libharu，逐字复刻版式几何。
+  if (r["pdf"].as<bool>()) {
+    if (!r.count("out")) {
+      std::cerr << "用法错误: --pdf 需要 --out <文件.pdf>" << std::endl;
+
+      return 2;
+    }
+    namespace fs = std::filesystem;
+    const std::string font_dir = r.count("font-dir")
+        ? r["font-dir"].as<std::string>()
+        : std::string("assets/fonts");
+    std::error_code fec;
+    fs::path font_path = fs::path(font_dir) / "NotoSansSC-Regular.ttf";
+    if (!fs::exists(font_path, fec)) {
+      // 兜底 1：安装布局 exe 同目录 fonts/；兜底 2：cwd assets/fonts
+      font_path = fs::path("fonts") / "NotoSansSC-Regular.ttf";
+      if (!fs::exists(font_path, fec)) {
+        font_path = fs::path("assets/fonts") / "NotoSansSC-Regular.ttf";
+      }
+    }
+    if (!fs::exists(font_path, fec)) {
+      std::cerr << "用法错误: 找不到 TTF 字体 NotoSansSC-Regular.ttf（--font-dir 指定）\n"
+                << "PDF 直出需 TrueType 形态；SVG 路径不受影响（去掉 --pdf）\n";
+      return 2;
+    }
+    std::vector<io::LayoutOptions> pdf_pages;
+    for (std::size_t i = 0; i < pages.size(); ++i) {
+      io::LayoutOptions opt;
+      opt.preset = r["preset"].as<std::string>();
+      opt.book_title = r["title"].as<std::string>();
+      opt.volume_title = r["volume"].as<std::string>();
+      opt.page_number = static_cast<int>(i + 1);
+      opt.total_pages = static_cast<int>(pages.size());
+      opt.content = pages[i];
+      opt.geometry_override = pl.geometry;
+      pdf_pages.push_back(std::move(opt));
+    }
+    auto pdf = io::export_book_pdf(pdf_pages, font_path.string(),
+                                   r["out"].as<std::string>());
+    if (!pdf) { print_error(pdf.error()); return exit_code_for(pdf.error()); }
+    std::error_code szec;
+    const auto sz = fs::file_size(r["out"].as<std::string>(), szec);
+    if (format == "json") {
+      std::cout << nlohmann::json{{"file", r["out"].as<std::string>()},
+                                  {"bytes", szec ? 0 : static_cast<long long>(sz)},
+                                  {"pages", pages.size()},
+                                  {"warnings", parsed->warnings}}
+                       .dump(2) << "\n";
+    } else {
+      std::cout << "PDF 已导出: " << r["out"].as<std::string>()
+                << "（" << pages.size() << " 页，" << sz << " 字节）\n";
+    }
+    return 0;
+  }
 
   nlohmann::json files = nlohmann::json::array();
   const std::string title = r["title"].as<std::string>();

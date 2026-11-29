@@ -1,6 +1,7 @@
 add_executable(genealogy-core-tests
   test_ulid.cpp
   test_book_html.cpp
+  test_book_pdf.cpp
   test_chart_svg.cpp
   test_markup.cpp
   test_layout_svg.cpp

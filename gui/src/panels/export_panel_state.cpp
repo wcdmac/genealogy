@@ -8,6 +8,7 @@
 #include <genealogy/io/chart_svg.hpp>
 #include <genealogy/io/layout_svg.hpp>
 #include <genealogy/io/page_layout.hpp>
+#include <genealogy/io/book_pdf.hpp>
 #include <genealogy/lineage/graph.hpp>
 #include <genealogy/repository/person_repository.hpp>
 #include <genealogy/repository/union_repository.hpp>
@@ -56,7 +57,8 @@ bool ExportPanel::generate_layout(const std::string& markup,
                                   const std::string& body_size,
                                   const std::string& title,
                                   std::string* out_svg, std::string* why,
-                                  int* page_count) const {
+                                  int* page_count,
+                                  std::vector<std::string>* all_pages) const {
   auto parsed = genealogy::io::parse_markup(markup);
   if (!parsed) {
     *why = parsed.error().message();
@@ -113,6 +115,18 @@ bool ExportPanel::generate_layout(const std::string& markup,
     return false;
   }
   *out_svg = *svg;
+  if (all_pages) {
+    for (const auto& pg : layout->pages) {
+      io::LayoutOptions po = opt;
+      po.content = pg.nodes;
+      auto page_svg = genealogy::io::render_layout_page(po);
+      if (!page_svg) {
+        *why = page_svg.error().message();
+        return false;
+      }
+      all_pages->push_back(std::move(*page_svg));
+    }
+  }
   return true;
 }
 
@@ -185,6 +199,115 @@ bool ExportPanel::write_file(const std::string& path,
   out.flush();
   if (!out.good()) {
     *why = "写入未完成（磁盘满或 IO 错误）: " + path;
+    return false;
+  }
+  return true;
+}
+
+}  // namespace genealogy::gui
+
+namespace genealogy::gui {
+
+int ExportPanel::write_pages(const std::vector<std::string>& pages,
+                             const std::string& base_path,
+                             std::string* why) const {
+  if (pages.empty()) {
+    *why = "没有可写出的页";
+    return -1;
+  }
+  if (pages.size() == 1) {
+    if (!write_file(base_path, pages[0], why)) {
+      return -1;
+    }
+    return 1;
+  }
+  const auto dot = base_path.find_last_of('.');
+  const std::string stem =
+      dot == std::string::npos ? base_path : base_path.substr(0, dot);
+  const std::string ext =
+      dot == std::string::npos ? std::string{} : base_path.substr(dot);
+  int written = 0;
+  for (std::size_t i = 0; i < pages.size(); ++i) {
+    const std::string path =
+        stem + "-p" + std::to_string(i + 1) + ext;
+    if (!write_file(path, pages[i], why)) {
+      return -1;
+    }
+    ++written;
+  }
+  return written;
+}
+
+bool ExportPanel::generate_pdf(const std::string& markup,
+                               const std::string& preset,
+                               const std::string& body_size,
+                               const std::string& title,
+                               const std::string& out_path, int* page_count,
+                               std::string* why) const {
+  auto parsed = genealogy::io::parse_markup(markup);
+  if (!parsed) {
+    *why = parsed.error().message();
+    return false;
+  }
+  genealogy::io::LayoutOptions opt;
+  opt.preset = preset.empty() ? "guji_classic" : preset;
+  opt.book_title = title.empty() ? "家谱" : title;
+  opt.content = parsed->nodes;
+  if (!body_size.empty()) {
+    auto geo = genealogy::io::geometry_for_preset(opt.preset);
+    if (geo) {
+      auto pj = genealogy::io::layout_preset_json(opt.preset);
+      if (pj) {
+        auto j = nlohmann::json::parse(*pj, nullptr, false);
+        if (!j.is_discarded()) {
+          j["typography"]["body_size"] = body_size;
+          opt.geometry_override = genealogy::io::LayoutGeometry::from_preset(j);
+        }
+      }
+    }
+  }
+  genealogy::io::PageLayoutOptions pl;
+  pl.source = opt.content;
+  if (opt.geometry_override) {
+    pl.geometry = *opt.geometry_override;
+  } else {
+    auto g = genealogy::io::geometry_for_preset(opt.preset);
+    if (!g) {
+      *why = g.error().message();
+      return false;
+    }
+    pl.geometry = *g;
+  }
+  auto layout = genealogy::io::paginate_content(pl);
+  if (!layout) {
+    *why = layout.error().message();
+    return false;
+  }
+  std::vector<genealogy::io::LayoutOptions> pdf_pages;
+  for (std::size_t i = 0; i < layout->pages.size(); ++i) {
+    genealogy::io::LayoutOptions po = opt;
+    po.page_number = static_cast<int>(i + 1);
+    po.total_pages = static_cast<int>(layout->pages.size());
+    po.content = layout->pages[i].nodes;
+    pdf_pages.push_back(std::move(po));
+  }
+  if (page_count) *page_count = static_cast<int>(pdf_pages.size());
+  // TTF 定位与生成书路径同一策略：exe 同目录 fonts/ → cwd assets/fonts
+  std::error_code ec;
+  std::filesystem::path font_path;
+  for (const auto& cand :
+       {std::filesystem::path("fonts") / "NotoSansSC-Regular.ttf",
+        std::filesystem::path("assets/fonts") / "NotoSansSC-Regular.ttf"}) {
+    if (std::filesystem::exists(cand, ec)) { font_path = cand; break; }
+  }
+  if (font_path.empty()) {
+    *why = "找不到 TTF 字体 NotoSansSC-Regular.ttf（PDF 嵌入需要 TrueType 形态）";
+    return false;
+  }
+  auto pdf = genealogy::io::export_book_pdf(pdf_pages, font_path.string(),
+                                            out_path);
+  if (!pdf) {
+    *why = pdf.error().message();
     return false;
   }
   return true;

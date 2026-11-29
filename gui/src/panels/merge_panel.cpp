@@ -66,6 +66,25 @@ void MergePanel::draw(DbSession& session) {
         state_.set_status("已合并；快照: " + backup_path());
     }
   }
+  // 撤销上次合并（第五批）：快照恢复整库。二次点击确认——撤销会回滚
+  // 合并后的全部录入。
+  if (can_undo()) {
+    if (!undo_armed_) {
+      if (ImGui::Button("撤销上次合并")) undo_armed_ = true;
+      ImGui::SetItemTooltip("从合并前快照恢复整库；合并后新录入将丢失");
+    } else {
+      ImGui::TextColored(ImVec4(1.0F, 0.5F, 0.3F, 1.0F),
+                         "确认撤销？合并后的改动将丢失");
+      ImGui::SameLine();
+      if (ImGui::Button("确认撤销")) {
+        std::string why;
+        if (!undo_merge(session, &why)) state_.set_status(why, true);
+        undo_armed_ = false;
+      }
+      ImGui::SameLine();
+      if (ImGui::Button("再想想")) undo_armed_ = false;
+    }
+  }
   ImGui::TextDisabled("合并会迁移父子/配偶/事件/名号引用，再删除被合并者。");
 }
 

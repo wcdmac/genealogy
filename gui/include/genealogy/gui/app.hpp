@@ -39,6 +39,7 @@ class GenealogyApp {
  private:
   void build_panels();
   void draw_menu_bar();
+  void draw_import_dialog();
   void draw_status_bar();
   // 换库/关库的统一清理序列（db_switch.cpp，可无头单测）——菜单与
   // 打开弹窗两个入口共用
@@ -49,7 +50,13 @@ class GenealogyApp {
   DbSession session_;
   std::vector<std::unique_ptr<Panel>> panels_;
   bool want_quit_ = false;
-  bool show_open_dialog_ = false;   // 菜单置位，主帧层级开弹窗
+  bool show_open_dialog_ = false;
+  // GEDCOM 导入对话框（第五批）：录入流的批量入口
+  bool show_import_dialog_ = false;
+  bool import_running_ = false;
+  std::string import_path_;
+  std::string import_surname_;  // NAME 无 /姓/ 兜底
+  bool import_no_places_ = false;   // 菜单置位，主帧层级开弹窗
   char path_buf_[512] = {};
   FileBrowser file_browser_;
 };

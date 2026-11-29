@@ -10,7 +10,10 @@
 // PersonGraph 的 use-after-free 正是这一类错误（GUI 用法错了，
 // core 单测全绿）。
 
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+
+#include <limits>
 
 #include <genealogy/gui/db_session.hpp>
 
@@ -1101,4 +1104,39 @@ TEST_CASE("审查修复回归：空串可选 ID 折叠后落库") {
   auto made = db.session.persons().create_person(p);
   REQUIRE(made.has_value());
   CHECK_FALSE(made->father_id.has_value());
+}
+
+TEST_CASE("世系树视图：缩放/平移状态机（规划查阅流）") {
+  AppState state;
+  TreePanel tree(state);
+
+  // 默认 1.0x
+  CHECK(tree.zoom() == Catch::Approx(1.0F));
+  CHECK(tree.scroll_x() == Catch::Approx(0.0F));
+  CHECK(tree.scroll_y() == Catch::Approx(0.0F));
+
+  // 缩放 clamp 到 [0.5, 3.0]
+  tree.set_zoom(10.0F);
+  CHECK(tree.zoom() == Catch::Approx(3.0F));
+  tree.set_zoom(0.01F);
+  CHECK(tree.zoom() == Catch::Approx(0.5F));
+  tree.set_zoom(1.7F);
+  CHECK(tree.zoom() == Catch::Approx(1.7F));
+
+  // 非法值（NaN/Inf）不污染状态
+  tree.set_zoom(std::numeric_limits<float>::quiet_NaN());
+  CHECK(tree.zoom() == Catch::Approx(1.7F));
+
+  // 拖拽向右/向下 → 视口反向滚动；反向拖回原点不为负
+  tree.pan_by(-30.0F, -20.0F);
+  CHECK(tree.scroll_x() == Catch::Approx(30.0F));
+  CHECK(tree.scroll_y() == Catch::Approx(20.0F));
+  tree.pan_by(10.0F, 5.0F);
+  CHECK(tree.scroll_x() == Catch::Approx(20.0F));
+  CHECK(tree.scroll_y() == Catch::Approx(15.0F));
+
+  tree.reset_view();
+  CHECK(tree.zoom() == Catch::Approx(1.0F));
+  CHECK(tree.scroll_x() == Catch::Approx(0.0F));
+  CHECK(tree.scroll_y() == Catch::Approx(0.0F));
 }

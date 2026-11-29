@@ -40,3 +40,12 @@ opencc-js
 # assets/fonts/OFL-*.txt 全文；字体未经修改，保留原 RFN 名）
 source-han-sans-sc
 source-han-serif-sc
+# PDF 直出（第五批）新增：
+#   libharu      Zlib/LIBHARU 许可（third_party/libharu/LICENSE 全文，
+#                tarball v2.4.6 sha256 dce4a88d...34b4b，github.com/libharu/libharu）
+#   stb_image    公有领域（third_party/stb/stb_image.h，GUI 照片解码）
+#   noto-sans-sc SIL OFL 1.1（assets/fonts/OFL-NotoSansSC.txt 全文；TTF
+#                形态供 libharu 嵌入——思源 OTF 为 CFF 轮廓，libharu 不支持）
+libharu
+stb_image
+noto-sans-sc

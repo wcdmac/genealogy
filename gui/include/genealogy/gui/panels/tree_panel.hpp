@@ -53,8 +53,20 @@ class TreePanel : public Panel {
   bool tree_ready() const { return has_tree_; }
   const std::string& last_error() const { return error_; }
 
+  // 查阅流缩放/平移（无头可测的状态机缝）：滚轮改 zoom_，中键拖拽改
+  // scroll 增量；ImGui 只负责把鼠标事件翻译成这两个纯数值。
+  float zoom() const { return zoom_; }
+  void set_zoom(float z);       // clamp 到 [0.5, 3.0]
+  void reset_view();            // 缩放和平移复位
+  void pan_by(float dx, float dy);  // 拖拽位移 → 滚动增量（反向）
+  float scroll_x() const { return scroll_x_; }
+  float scroll_y() const { return scroll_y_; }
+
  private:
   // 递归绘制 core 的 TreeNode。root_label 为空表示是顶层根。
+  // 方向键导航（第五批）：↑父 ↓长子 ←兄/前兄弟 →弟/后兄弟；到界不动。
+  // 依据 graph 的亲子/兄弟邻接（ spouses 在树里不入导航，避免歧义）。
+  bool move_focus(int direction, const std::string& current);
   void draw_node(const lineage::TreeNode& node, const std::string& root_id);
   // 停掉在跑的后台装载线程（换库/析构前必须 join）
   void stop_worker();
@@ -83,6 +95,13 @@ class TreePanel : public Panel {
   std::unique_ptr<lineage::TreeNode> pending_tree_;
   std::string pending_error_;
   int pending_generation_ = 0;
+
+  // 查阅流视图状态（规划「滚轮缩放 + 拖拽平移」）
+  float zoom_ = 1.0F;
+  float scroll_x_ = 0.0F, scroll_y_ = 0.0F;
+  bool panning_ = false;
+  float pan_anchor_x_ = 0.0F, pan_anchor_y_ = 0.0F;
+  float pan_scroll_x_ = 0.0F, pan_scroll_y_ = 0.0F;
 };
 
 }  // namespace genealogy::gui

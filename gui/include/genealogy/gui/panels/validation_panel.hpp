@@ -11,6 +11,7 @@
 #include <genealogy/gui/panels.hpp>
 
 #include <atomic>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -52,6 +53,33 @@ class ValidationPanel : public Panel {
 
   AppState& state_;
   std::vector<IssueRow> issues_;
+  // 忽略处置（第五批，借鉴 Legacy 的分级处置）：单条键 + 整类规则。
+  // sidecar 持久化（<db>.ignore.json），换库重载。
+  std::set<std::string> ignored_keys_;    // rule|type|id
+  std::set<std::string> ignored_rules_;   // rule_id
+  std::string ignore_sidecar_;
+  void load_ignores(const std::string& db_path);
+  void save_ignores() const;
+  static std::string issue_key(const IssueRow& i) {
+    return i.rule_id + "|" + i.entity_type + "|" + i.entity_id;
+  }
+  bool is_ignored(const IssueRow& i) const {
+    return ignored_rules_.count(i.rule_id) > 0 ||
+           ignored_keys_.count(issue_key(i)) > 0;
+  }
+  void ignore_issue(const IssueRow& i) {
+    ignored_keys_.insert(issue_key(i));
+    save_ignores();
+  }
+  void ignore_rule(const IssueRow& i) {
+    ignored_rules_.insert(i.rule_id);
+    save_ignores();
+  }
+  void clear_ignores() {
+    ignored_keys_.clear();
+    ignored_rules_.clear();
+    save_ignores();
+  }
   int error_count_ = 0;
   int warning_count_ = 0;
   int info_count_ = 0;

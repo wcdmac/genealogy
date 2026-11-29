@@ -7,12 +7,46 @@
 #include <imgui.h>
 
 #include <string>
+#include <algorithm>
 #include <vector>
 
 #include <genealogy/lineage/graph.hpp>
 #include <genealogy/lineage/tree.hpp>
 
 namespace genealogy::gui {
+
+bool TreePanel::move_focus(int direction, const std::string& current) {
+  // 方向键导航（第五批查阅流）：全部走 PersonGraph 邻接。语义：
+  // 0=父（↑） 1=长子（↓） 2=前一个兄弟（←） 3=后一个兄弟（→）。
+  if (graph_ == nullptr) return false;
+  const Person* target = nullptr;
+  if (direction == 0) {
+    target = graph_->father_of(current);
+    if (target == nullptr) target = graph_->mother_of(current);
+  } else if (direction == 1) {
+    const auto& kids = graph_->children_of(current);
+    if (!kids.empty()) target = kids.front();
+  } else {
+    // 兄弟：同父（无父则同母）子女列表含自身，按邻接序取前/后
+    // （children_of 排序 = 行几 → 出生日期 → id，与树展示一致）
+    const Person* father = graph_->father_of(current);
+    std::vector<const Person*> sibs;
+    if (father != nullptr) sibs = graph_->children_of(father->id);
+    if (sibs.empty()) {
+      const Person* mother = graph_->mother_of(current);
+      if (mother != nullptr) sibs = graph_->children_of(mother->id);
+    }
+    for (std::size_t i = 0; i < sibs.size(); ++i) {
+      if (sibs[i]->id != current) continue;
+      if (direction == 2 && i > 0) target = sibs[i - 1];
+      if (direction == 3 && i + 1 < sibs.size()) target = sibs[i + 1];
+      break;
+    }
+  }
+  if (target == nullptr) return false;
+  state_.selected_person_id = target->id;
+  return true;
+}
 
 void TreePanel::draw_node(const lineage::TreeNode& node,
                           const std::string& root_id) {
@@ -62,6 +96,16 @@ void TreePanel::draw(DbSession& session) {
   if (depth_ > 30) depth_ = 30;
   ImGui::SameLine();
   ImGui::TextDisabled("（根: %s）", root.empty() ? "未选中" : root.c_str());
+  ImGui::SameLine();
+  if (ImGui::SmallButton("缩小")) set_zoom(zoom() - 0.1F);
+  ImGui::SameLine();
+  ImGui::Text("%.0f%%", zoom() * 100.0F);
+  ImGui::SameLine();
+  if (ImGui::SmallButton("放大")) set_zoom(zoom() + 0.1F);
+  ImGui::SameLine();
+  if (ImGui::SmallButton("复位视图")) reset_view();
+  ImGui::SameLine();
+  ImGui::TextDisabled("Ctrl+滚轮缩放 · 中键拖拽平移 · ↑↓←→ 切焦点");
 
   ImGui::Separator();
 
@@ -89,9 +133,50 @@ void TreePanel::draw(DbSession& session) {
     return;
   }
 
-  ImGui::BeginChild("tree_scroll", ImVec2(0, 0), ImGuiChildFlags_None);
+  // 方向键焦点移动：每帧只判一次（此前写在 draw_node 递归里，
+  // 每个可见节点都响应同一次按键，按一下会跳十几级）。
+  if (ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows)) {
+    const std::string cur = state_.selected_person_id;
+    if (!cur.empty()) {
+      if (ImGui::IsKeyPressed(ImGuiKey_UpArrow)) move_focus(0, cur);
+      else if (ImGui::IsKeyPressed(ImGuiKey_DownArrow)) move_focus(1, cur);
+      else if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow)) move_focus(2, cur);
+      else if (ImGui::IsKeyPressed(ImGuiKey_RightArrow)) move_focus(3, cur);
+    }
+  }
+
+  ImGui::BeginChild("tree_scroll", ImVec2(0, 0), ImGuiChildFlags_None,
+                    ImGuiWindowFlags_HorizontalScrollbar);
+  // Ctrl+滚轮缩放（不截获普通滚轮，保留滚动树的能力）
+  ImGuiIO& io = ImGui::GetIO();
+  if (io.KeyCtrl && io.MouseWheel != 0.0F &&
+      ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows)) {
+    set_zoom(zoom() + io.MouseWheel * 0.1F);
+  }
+  // 中键拖拽平移：按下点记录锚点与当时滚动量，移动时换算为滚动增量
+  if (ImGui::IsMouseDown(ImGuiMouseButton_Middle) &&
+      ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows)) {
+    if (!panning_) {
+      panning_ = true;
+      pan_anchor_x_ = io.MousePos.x;
+      pan_anchor_y_ = io.MousePos.y;
+      pan_scroll_x_ = scroll_x_;
+      pan_scroll_y_ = scroll_y_;
+    }
+    const float dx = io.MousePos.x - pan_anchor_x_;
+    const float dy = io.MousePos.y - pan_anchor_y_;
+    scroll_x_ = std::max(0.0F, pan_scroll_x_ - dx);
+    scroll_y_ = std::max(0.0F, pan_scroll_y_ - dy);
+  } else {
+    panning_ = false;
+  }
+  ImGui::SetScrollX(scroll_x_);
+  ImGui::SetScrollY(scroll_y_);
+  ImGui::SetWindowFontScale(zoom_);
   draw_node(*tree_, root);
   ImGui::EndChild();
+  // EndChild 后当前窗口切回父面板——复位缩放，避免污染工具栏文字
+  ImGui::SetWindowFontScale(1.0F);
 }
 
 }  // namespace genealogy::gui

@@ -8,10 +8,18 @@
 #include <genealogy/gui/app_state.hpp>
 #include <genealogy/gui/panels.hpp>
 
+#include <optional>
 #include <string>
 #include <vector>
 
 namespace genealogy::gui {
+
+// 人物卡照片显示（第五批，实现在 portrait_view.cpp）
+class DbSession;
+void draw_portrait(DbSession& session,
+                   const std::optional<std::string>& attachment_id,
+                   float max_size);
+void release_portrait_textures();
 
 class PersonCardPanel : public Panel {
  public:

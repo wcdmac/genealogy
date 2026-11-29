@@ -8,6 +8,7 @@
 // UI 线程 running_ == false 后读（acquire）。AppState 只在 UI/测试
 // 线程写（set_status 由 poll 代劳）。
 
+#include <nlohmann/json.hpp>
 #include <genealogy/gui/panels/validation_panel.hpp>
 
 #include <genealogy/lineage/graph.hpp>
@@ -19,6 +20,8 @@
 #include <genealogy/validate/validation.hpp>
 
 #include <optional>
+#include <fstream>
+#include <filesystem>
 #include <string>
 #include <utility>
 #include <thread>
@@ -118,9 +121,43 @@ void ValidationPanel::stop_worker() {
   running_ = false;
 }
 
+void ValidationPanel::load_ignores(const std::string& db_path) {
+  ignore_sidecar_ = db_path + ".ignore.json";
+  ignored_keys_.clear();
+  ignored_rules_.clear();
+  std::error_code ec;
+  if (!std::filesystem::exists(ignore_sidecar_, ec)) return;
+  std::ifstream in(ignore_sidecar_, std::ios::binary);
+  if (!in) return;
+  try {
+    const auto j = nlohmann::json::parse(in, nullptr, false);
+    if (j.is_discarded()) return;
+    for (const auto& k : j.value("keys", std::vector<std::string>{}))
+      ignored_keys_.insert(k);
+    for (const auto& r : j.value("rules", std::vector<std::string>{}))
+      ignored_rules_.insert(r);
+  } catch (const std::exception&) {
+    // 损坏的 sidecar 不阻塞校验，按空处理
+  }
+}
+
+void ValidationPanel::save_ignores() const {
+  if (ignore_sidecar_.empty()) return;
+  nlohmann::json j;
+  j["keys"] = std::vector<std::string>(ignored_keys_.begin(),
+                                       ignored_keys_.end());
+  j["rules"] = std::vector<std::string>(ignored_rules_.begin(),
+                                        ignored_rules_.end());
+  std::ofstream out(ignore_sidecar_, std::ios::binary);
+  if (out) out << j.dump(2);
+}
+
 void ValidationPanel::on_database_closed() {
   stop_worker();  // 换库前停线程：旧 session 的查询不能再跑
   issues_.clear();
+  ignored_keys_.clear();
+  ignored_rules_.clear();
+  ignore_sidecar_.clear();
   error_count_ = 0;
   warning_count_ = 0;
   info_count_ = 0;

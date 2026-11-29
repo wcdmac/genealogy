@@ -4,6 +4,9 @@
 
 #include <cstring>
 
+#include <fstream>
+#include <iterator>
+
 #include <imgui.h>
 #include <imgui_impl_glfw.h>
 #include <imgui_impl_opengl3.h>
@@ -12,6 +15,14 @@
 
 #include <genealogy/gui/font.hpp>
 #include <genealogy/gui/panels/person_card.hpp>
+#include <genealogy/gui/widgets.hpp>
+
+#include <genealogy/io/gedcom.hpp>
+#include <genealogy/io/gedcom_persist.hpp>
+
+namespace genealogy::gui {
+void release_portrait_textures();
+}  // namespace genealogy::gui
 #include <genealogy/gui/panels/new_person_panel.hpp>
 #include <genealogy/gui/panels/export_panel.hpp>
 #include <genealogy/gui/panels/branch_panel.hpp>
@@ -120,11 +131,16 @@ void GenealogyApp::draw_menu_bar() {
       if (auto* np = find_panel_by_title(panels_, "新建人物")) np->open = true;
       else state_.set_status("请先打开数据库", true);
     }
+    if (ImGui::MenuItem("导入 GEDCOM…")) {
+      if (session_.is_open()) show_import_dialog_ = true;
+      else state_.set_status("请先打开数据库，导入会整批加入当前库", true);
+    }
     if (ImGui::MenuItem("关闭数据库")) {
       // 先停各面板后台线程并清缓存，再析构 session：worker 持有
       // DbSession* 并在后台查询，反向顺序会 use-after-free（H-3）。
       // 与打开库路径（:269）使用同一份 reset_for_database_switch。
       reset_panels_for_switch();
+      release_portrait_textures();  // GL 纹理随会话释放（第五批）
       session_.close();
       state_.set_status("数据库已关闭");
     }
@@ -160,6 +176,83 @@ void GenealogyApp::draw_menu_bar() {
   // apply_theme 曾让高对比度开关毫无视觉效果（2026-11 静态审查 L4）。
   // 必须在菜单块之外——块内只有菜单展开期间才执行（第四轮 P3）。
   apply_theme(options_.high_contrast);
+
+  // ---- GEDCOM 导入对话框（第五批）----
+  if (show_import_dialog_) {
+    ImGui::OpenPopup("导入 GEDCOM");
+    const ImVec2 center = ImGui::GetMainViewport()->GetCenter();
+    ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5F, 0.5F));
+    ImGui::SetNextWindowSize(ImVec2(560, 0));
+    if (ImGui::BeginPopupModal("导入 GEDCOM", &show_import_dialog_,
+                               ImGuiWindowFlags_AlwaysAutoResize)) {
+      ImGui::TextWrapped(
+          "把 GEDCOM 5.5.1 文件整批导入当前数据库。导入会新建全部人物/结合/"
+          "事件——重复导入会翻倍，请在空库或确认无重复时执行。");
+      ImGui::Separator();
+      input_text("文件路径", &import_path_);
+      input_text("兜底姓（NAME 无 /姓/ 时）", &import_surname_);
+      ImGui::Checkbox("不自动按名称建地点", &import_no_places_);
+      if (import_running_) {
+        ImGui::TextUnformatted("导入中…");
+      } else {
+        if (ImGui::Button("执行导入", ImVec2(140, 0))) {
+          import_running_ = true;
+          const std::string path = import_path_;
+          const std::string surname = import_surname_;
+          const bool no_places = import_no_places_;
+          // 同步执行：导入本身已在 core 内单事务化，UI 线程短暂阻塞
+          // 与 tree/validation 后台化的取舍一致（万级谱 <1s，本机实测）
+          import_running_ = false;
+          auto done = [&]() -> bool {
+            std::ifstream in(path, std::ios::binary);
+            if (!in) {
+              state_.set_status("读不出 GEDCOM 文件: " + path, true);
+              return false;
+            }
+            const std::string bytes((std::istreambuf_iterator<char>(in)),
+                                    std::istreambuf_iterator<char>());
+            io::ImportOptions opt;
+            opt.default_surname = surname;
+            opt.create_places = !no_places;
+            auto doc = io::parse_gedcom(bytes);
+            if (!doc) {
+              state_.set_status("解析失败: " + doc.error().message(), true);
+              return false;
+            }
+            auto r = io::import_gedcom(*doc, opt);
+            if (!r) {
+              state_.set_status("解析失败: " + r.error().message(), true);
+              return false;
+            }
+            auto made = io::persist_import(session_.db(), *r);
+            if (!made) {
+              state_.set_status("导入失败（已整批回滚）: " + made.error().message(),
+                                true);
+              return false;
+            }
+            std::string loss_note;
+            for (const auto& l : r->losses) {
+              if (l.severity == io::LossSeverity::Warning) {
+                loss_note += " " + l.tag;
+              }
+            }
+            state_.set_status("导入完成: 新建 " + std::to_string(*made) +
+                              " 条记录，损失台账 " +
+                              std::to_string(r->losses.size()) + " 条" +
+                              (loss_note.empty()
+                                   ? ""
+                                   : "（警告项:" + loss_note + "）"));
+            show_import_dialog_ = false;
+            return true;
+          }();
+          (void)done;
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("取消")) show_import_dialog_ = false;
+      }
+      ImGui::EndPopup();
+    }
+  }
 
   // 快捷键：Ctrl+O 开库（菜单项只显示助记符，真正响应在这里）
   ImGuiIO& io = ImGui::GetIO();

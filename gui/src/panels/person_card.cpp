@@ -58,6 +58,12 @@ void PersonCardPanel::draw(DbSession& session) {
     if (loaded_id_.empty()) return;
   }
 
+  // 照片（第五批）：头像附件 → 纹理；无附件不占位
+  {
+    auto cur = session.persons().get_person(state_.selected_person_id);
+    if (cur) draw_portrait(session, cur->portrait_attachment_id, 120.0F);
+  }
+
   ImGui::SeparatorText("姓名");
   ImGui::SetNextItemWidth(120);
   if (input_text("姓", &buf_family_, 64)) mark_edited();

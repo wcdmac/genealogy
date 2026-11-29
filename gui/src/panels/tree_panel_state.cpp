@@ -130,4 +130,28 @@ void TreePanel::poll() {
   pending_generation_ = 0;
 }
 
+
+
+// ---- 查阅流视图状态机（无 ImGui 依赖，gui-tests 可直接驱动）----
+void TreePanel::set_zoom(float z) {
+  // 0.5x 以下看不清字，3x 以上节点跨屏；clamp 防 NaN/Inf 传入。
+  if (!std::isfinite(z)) return;
+  zoom_ = std::max(0.5F, std::min(3.0F, z));
+}
+
+void TreePanel::reset_view() {
+  zoom_ = 1.0F;
+  scroll_x_ = scroll_y_ = 0.0F;
+  panning_ = false;
+  pan_anchor_x_ = pan_anchor_y_ = 0.0F;
+  pan_scroll_x_ = pan_scroll_y_ = 0.0F;
+}
+
+void TreePanel::pan_by(float dx, float dy) {
+  if (!std::isfinite(dx) || !std::isfinite(dy)) return;
+  // 鼠标向右拖 → 内容向右 → 视口向左滚，故取负号
+  scroll_x_ = std::max(0.0F, scroll_x_ - dx);
+  scroll_y_ = std::max(0.0F, scroll_y_ - dy);
+}
+
 }  // namespace genealogy::gui

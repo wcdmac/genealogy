@@ -57,7 +57,16 @@ void ValidationPanel::draw(DbSession& session) {
     ImGui::TableSetupScrollFreeze(0, 1);
     ImGui::TableHeadersRow();
     int issue_row = 0;
+    // 忽略处置 sidecar：随库路径载入一次（第五批）
+    static std::string loaded_sidecar_db;
+    if (loaded_sidecar_db != state_.db_path) {
+      load_ignores(state_.db_path);
+      loaded_sidecar_db = state_.db_path;
+    }
+    int visible_count = 0;
     for (const auto& i : issues_) {
+      if (is_ignored(i)) continue;
+      ++visible_count;
       ImGui::TableNextRow();
       const ImVec4 color = i.severity == "error"
                                ? ImVec4(1.0F, 0.4F, 0.4F, 1.0F)
@@ -78,9 +87,27 @@ void ValidationPanel::draw(DbSession& session) {
                   .c_str())) {
         state_.selected_person_id = i.entity_id;
       }
+      // 分级忽略处置（第五批，借鉴 Legacy）：悬停即提示，按钮窄化
+      ImGui::PushID(issue_row + 10000);
+      if (ImGui::SmallButton("忽略")) ignore_issue(i);
+      ImGui::SameLine();
+      if (ImGui::SmallButton("类##ig")) {
+        ignore_rule(i);
+        ImGui::SetItemTooltip("忽略规则 %s 的全部问题", i.rule_id.c_str());
+      }
+      ImGui::PopID();
       ++issue_row;
     }
     ImGui::EndTable();
+    const long ignored_total = static_cast<long>(issues_.size()) - visible_count;
+    if (ignored_total > 0) {
+      ImGui::TextDisabled("已忽略 %ld 条（含整类规则）", ignored_total);
+      ImGui::SameLine();
+      if (ImGui::SmallButton("清空忽略")) {
+        clear_ignores();
+        state_.set_status("忽略清单已清空");
+      }
+    }
   }
 }
 

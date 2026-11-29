@@ -57,9 +57,10 @@ void ExportPanel::draw(DbSession& session) {
     std::string why;
     bool ok = false;
     int layout_pages = 0;
+    last_pages_.clear();
     if (output_kind_ == 0)
       ok = generate_layout(markup_, kPresets[preset_idx], size_buf, title_buf,
-                           &preview_, &why, &layout_pages);
+                           &preview_, &why, &layout_pages, &last_pages_);
     else if (output_kind_ == 1) {
       const char* ids[] = {"pedigree", "descendant", "hourglass", "wufu",
                            "european", "soviet"};
@@ -90,6 +91,26 @@ void ExportPanel::draw(DbSession& session) {
   // 即静默截断；widgets 的 input_text 走 CallbackResize 无上限。
   static std::string path_buf = "family-layout.svg";
   input_text("##export_path", &path_buf);
+  if (output_kind_ == 0) {
+    ImGui::SameLine();
+    if (ImGui::Button("导出 PDF", ImVec2(110, 0))) {
+      if (markup_.empty()) {
+        state_.set_status("请先填写标记文本", true);
+      } else if (path_buf.empty()) {
+        state_.set_status("请填写导出路径（.pdf）", true);
+      } else {
+        std::string why;
+        int pdf_pages = 0;
+        if (generate_pdf(markup_, kPresets[preset_idx], size_buf, title_buf,
+                         path_buf, &pdf_pages, &why)) {
+          state_.set_status("PDF 已导出: " + path_buf + "（" +
+                            std::to_string(pdf_pages) + " 页）");
+        } else {
+          state_.set_status(why, true);
+        }
+      }
+    }
+  }
   if (ImGui::Button("导出文件", ImVec2(120, 0))) {
     if (preview_.empty()) {
       state_.set_status("请先生成预览", true);
@@ -97,10 +118,18 @@ void ExportPanel::draw(DbSession& session) {
       state_.set_status("请填写导出路径", true);
     } else {
       std::string why;
-      if (write_file(path_buf, preview_, &why))
+      if (output_kind_ == 0 && last_pages_.size() > 1) {
+        const int n = write_pages(last_pages_, path_buf, &why);
+        if (n > 0) {
+          state_.set_status("已导出 " + std::to_string(n) + " 页（" + path_buf + " 系列）");
+        } else {
+          state_.set_status(why, true);
+        }
+      } else if (write_file(path_buf, preview_, &why)) {
         state_.set_status("已导出: " + path_buf);
-      else
+      } else {
         state_.set_status(why, true);
+      }
     }
   }
 
