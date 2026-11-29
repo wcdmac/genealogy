@@ -64,15 +64,15 @@ find_package(nlohmann_json CONFIG REQUIRED)
 # libharu 压缩流依赖 zlib。优先在 vcpkg 安装目录内查找——本机构建树的
 # CMAKE_COMMAND 是 MSYS2 的 cmake，其 FindZLIB 会先撞上 MSYS 自带 zlib
 # （mingw32 头与 MSVC 运行时不兼容，实测编译炸 corecrt.h）。
-# 但 Linux/macOS 的 vcpkg triplet 命名/安装布局与本机不同（CI 实测
-# x64-linux 下 NO_DEFAULT_PATH 找不到 ZLIB::ZLIB），必须回退系统 zlib——
-# 先用 QUIET 探测避免 REQUIRED 直接终止 configure，找不到再走默认路径。
 if(DEFINED VCPKG_TARGET_TRIPLET)
   find_package(ZLIB QUIET
     PATHS "${CMAKE_BINARY_DIR}/vcpkg_installed/${VCPKG_TARGET_TRIPLET}"
     NO_DEFAULT_PATH)
 endif()
-if(NOT ZLIB_FOUND)
+# 回退条件必须看 target 是否存在，不能看 ZLIB_LIBRARIES——本机第一次
+# QUIET 已找到 vcpkg 的 ZLIB::ZLIB，但变量可能为空，若据此回退会撞上
+# MSYS2 mingw32 头（与 MSVC 运行时不兼容，实测编译炸 corecrt.h）。
+if(NOT TARGET ZLIB::ZLIB)
   find_package(ZLIB REQUIRED)
 endif()
 
@@ -89,7 +89,18 @@ add_library(hpdf STATIC ${LIBHARU_SOURCES})
 target_include_directories(hpdf
   PRIVATE ${LIBHARU_DIR}/include ${CMAKE_BINARY_DIR}/generated/libharu)
 target_compile_definitions(hpdf PRIVATE LIBHPDF_HAVE_ZLIB)
-target_link_libraries(hpdf PRIVATE ZLIB::ZLIB)
+# 三平台 zlib 形态不一致：Windows 的 vcpkg 给 ZLIB::ZLIB imported target，
+# Unix 上可能只给 ZLIB_LIBRARIES 变量。优先用 target，缺失时用 INTERFACE
+# target 包装变量——避免直接把 ZLIB_INCLUDE_DIRS 暴露给 hpdf（本机那会
+# 引入 MSYS2 mingw32 头）。
+if(TARGET ZLIB::ZLIB)
+  target_link_libraries(hpdf PRIVATE ZLIB::ZLIB)
+else()
+  add_library(genealogy_zlib_vars INTERFACE)
+  target_include_directories(genealogy_zlib_vars INTERFACE ${ZLIB_INCLUDE_DIRS})
+  target_link_libraries(genealogy_zlib_vars INTERFACE ${ZLIB_LIBRARIES})
+  target_link_libraries(hpdf PRIVATE genealogy_zlib_vars)
+endif()
 
 add_subdirectory(third_party/sqlite3)
 
