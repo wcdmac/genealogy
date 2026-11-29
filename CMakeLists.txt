@@ -61,14 +61,18 @@ option(BUILD_GUI    "构建桌面 GUI（Dear ImGui + GLFW，MIT/zlib）" OFF)
 # SQLite 用官方 amalgamation 自建静态库（third_party/sqlite3），
 # 原因见该目录 CMakeLists.txt 头部注释（vcpkg sqlite3 端口的 RC1107 问题）。
 find_package(nlohmann_json CONFIG REQUIRED)
-# libharu 压缩流依赖 zlib。必须在 vcpkg 安装目录内查找——本机构建树的
+# libharu 压缩流依赖 zlib。优先在 vcpkg 安装目录内查找——本机构建树的
 # CMAKE_COMMAND 是 MSYS2 的 cmake，其 FindZLIB 会先撞上 MSYS 自带 zlib
 # （mingw32 头与 MSVC 运行时不兼容，实测编译炸 corecrt.h）。
+# 但 Linux/macOS 的 vcpkg triplet 命名/安装布局与本机不同（CI 实测
+# x64-linux 下 NO_DEFAULT_PATH 找不到 ZLIB::ZLIB），必须回退系统 zlib——
+# 先用 QUIET 探测避免 REQUIRED 直接终止 configure，找不到再走默认路径。
 if(DEFINED VCPKG_TARGET_TRIPLET)
-  find_package(ZLIB REQUIRED
+  find_package(ZLIB QUIET
     PATHS "${CMAKE_BINARY_DIR}/vcpkg_installed/${VCPKG_TARGET_TRIPLET}"
     NO_DEFAULT_PATH)
-else()
+endif()
+if(NOT ZLIB_FOUND)
   find_package(ZLIB REQUIRED)
 endif()
 
