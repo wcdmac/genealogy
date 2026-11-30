@@ -290,6 +290,89 @@ TEST_CASE("事件服务：主体存在性与类型", "[service][event]") {
   REQUIRE(list->at(0).type == EventType::Burial);
 }
 
+TEST_CASE("事件服务：原地更新与不可变字段", "[service][event]") {
+  Fixture fx;
+  EventService svc(fx.db());
+  const Person p = fx.make_person("陈", "文远");
+
+  Event draft;
+  draft.subject_type = EventSubjectType::Person;
+  draft.subject_id = p.id;
+  draft.type = EventType::Annotation;
+  draft.description = "原描述";
+  const auto created = svc.create_event(draft);
+  REQUIRE(created);
+  REQUIRE(created->rev == 1);
+
+  Event edited = *created;
+  edited.description = "校订后描述";
+  edited.type = EventType::Residence;
+  edited.date = GenealogyDate::from_iso("1901-03-15").value();
+  const auto updated = svc.update_event(edited);
+  REQUIRE(updated);
+  REQUIRE(updated->description.value() == "校订后描述");
+  REQUIRE(updated->rev == 2);
+
+  // 回读确认事实字段已改、created_at 未被覆盖。
+  const auto reloaded = svc.get_event(edited.id);
+  REQUIRE(reloaded);
+  REQUIRE(reloaded->description.value() == "校订后描述");
+  REQUIRE(reloaded->type == EventType::Residence);
+  REQUIRE(reloaded->date.has_value());
+  REQUIRE(reloaded->date->gregorian.value() == "1901-03-15");
+  REQUIRE(reloaded->created_at == created->created_at);
+  REQUIRE(reloaded->rev == 2);
+
+  // 陈旧 rev 被仓储乐观锁拒绝，且不改写库中的描述。
+  Event stale = *created;
+  stale.description = "并发覆盖尝试";
+  const auto conflicted = svc.update_event(stale);
+  REQUIRE_FALSE(conflicted);
+  REQUIRE(conflicted.error().code() == ErrorCode::Conflict);
+  const auto after_conflict = svc.get_event(edited.id);
+  REQUIRE(after_conflict);
+  REQUIRE(after_conflict->description.value() == "校订后描述");
+
+  // 修订历史：创建基线 + 一次更新。
+  const auto history = svc.event_history(edited.id);
+  REQUIRE(history);
+  REQUIRE(history->size() == 2);
+  REQUIRE((*history)[0].op == EventRevisionOp::Update);
+  REQUIRE((*history)[1].op == EventRevisionOp::Baseline);
+
+  // 回退第 2 次修订（撤销该次更新）生成 restore 记录，历史不删。
+  const auto reverted = svc.revert_event(edited.id, 2);
+  REQUIRE(reverted);
+  REQUIRE(reverted->description.value() == "原描述");
+  REQUIRE(reverted->rev == 3);
+  const auto history2 = svc.event_history(edited.id);
+  REQUIRE(history2);
+  REQUIRE(history2->size() == 3);
+  REQUIRE((*history2)[0].op == EventRevisionOp::Restore);
+
+  // 主体换成不存在的 ULID：拒绝且库中原值不变。
+  Event bad = *reverted;
+  bad.subject_id = kMissingId;
+  const auto r1 = svc.update_event(bad);
+  REQUIRE_FALSE(r1);
+  REQUIRE(r1.error().code() == ErrorCode::NotFound);
+  const auto still = svc.get_event(edited.id);
+  REQUIRE(still);
+  REQUIRE(still->subject_id == p.id);
+
+  // 空 id 报用法错误；不存在的 id 在读旧快照时即报未找到。
+  Event no_id = edited;
+  no_id.id.clear();
+  const auto r2 = svc.update_event(no_id);
+  REQUIRE_FALSE(r2);
+  REQUIRE(r2.error().code() == ErrorCode::InvalidArgument);
+  Event unknown = edited;
+  unknown.id = kMissingId;
+  const auto r3 = svc.update_event(unknown);
+  REQUIRE_FALSE(r3);
+  REQUIRE(r3.error().code() == ErrorCode::NotFound);
+}
+
 TEST_CASE("人物服务：必填与父母存在性校验", "[service][person]") {
   Fixture fx;
   PersonService svc(fx.db());

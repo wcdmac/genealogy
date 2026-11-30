@@ -40,8 +40,10 @@ struct Event {
   std::optional<std::string> place_id;
   std::optional<std::string> description;
   std::string created_at;
+  int rev = 1;  // 乐观锁；更新须携带读到的值，提交后由仓储 +1
 };
 
 nlohmann::json to_json(const Event& v);
+Result<Event> event_from_json(const nlohmann::json& j);
 
 }  // namespace genealogy

@@ -24,7 +24,7 @@ using repo_internal::col_text;
 
 constexpr const char* kCols =
     "id, subject_type, subject_id, type, date, place_id, description,"
-    " created_at";
+    " created_at, rev";
 
 enum Col {
   kId = 0,
@@ -35,6 +35,7 @@ enum Col {
   kPlaceId,
   kDescription,
   kCreatedAt,
+  kRev,
 };
 
 Event row_to_event(sqlite3_stmt* st) {
@@ -48,6 +49,7 @@ Event row_to_event(sqlite3_stmt* st) {
   e.place_id = col_opt_text(st, kPlaceId);
   e.description = col_opt_text(st, kDescription);
   e.created_at = col_text(st, kCreatedAt);
+  e.rev = sqlite3_column_int(st, kRev);
   return e;
 }
 
@@ -128,6 +130,41 @@ Result<Event> EventRepository::insert(Event event) {
                  std::string("插入失败: ") + sqlite3_errmsg(db_.raw())};
   }
   return event;
+}
+
+Result<Event> EventRepository::update(Event event) {
+  if (event.id.empty()) return invalid_argument("id 必填");
+  // 只更新可变事实字段；created_at 保持原值（创建时间不是可编辑事实）。
+  // 乐观锁与 book 仓储同口径：WHERE rev=? + rev=rev+1，0 行即冲突。
+  Stmt st(db_.raw(),
+          "UPDATE event SET subject_type=?1, subject_id=?2, type=?3,"
+          " date=?4, place_id=?5, description=?6, rev=rev+1"
+          " WHERE id=?7 AND rev=?8");
+  if (!st.ok()) {
+    return Error{ErrorCode::Internal,
+                 std::string("准备 UPDATE 失败: ") + sqlite3_errmsg(db_.raw())};
+  }
+  sqlite3_bind_text(st.get(), 1, to_string(event.subject_type).c_str(), -1,
+                    SQLITE_TRANSIENT);
+  sqlite3_bind_text(st.get(), 2, event.subject_id.c_str(), -1, SQLITE_TRANSIENT);
+  sqlite3_bind_text(st.get(), 3, to_string(event.type).c_str(), -1,
+                    SQLITE_TRANSIENT);
+  bind_opt_date(st.get(), 4, event.date);
+  bind_opt_text(st.get(), 5, event.place_id);
+  bind_opt_text(st.get(), 6, event.description);
+  sqlite3_bind_text(st.get(), 7, event.id.c_str(), -1, SQLITE_TRANSIENT);
+  sqlite3_bind_int(st.get(), 8, event.rev);
+  if (sqlite3_step(st.get()) != SQLITE_DONE) {
+    return Error{ErrorCode::Internal,
+                 std::string("更新失败: ") + sqlite3_errmsg(db_.raw())};
+  }
+  if (sqlite3_changes(db_.raw()) == 0) {
+    auto current = get(event.id);
+    const int current_rev = current ? current->rev : -1;
+    return conflict("版本冲突: 提交 rev=" + std::to_string(event.rev) +
+                    "，库中 rev=" + std::to_string(current_rev));
+  }
+  return get(event.id);
 }
 
 Result<void> EventRepository::remove(const std::string& id) {

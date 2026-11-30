@@ -21,6 +21,7 @@
 #include <nlohmann/json.hpp>
 
 #include "cli_util.hpp"
+#include "cmd_agent.hpp"
 #include "cmd_backup.hpp"
 #include "cmd_entity.hpp"
 #include "cmd_io.hpp"
@@ -28,6 +29,7 @@
 #include "cmd_poem.hpp"
 #include "cmd_source.hpp"
 #include "cmd_document.hpp"
+#include "cmd_update.hpp"
 
 #include <genealogy/calendar/chinese_calendar.hpp>
 #include <genealogy/calendar/era.hpp>
@@ -56,20 +58,27 @@ using namespace genealogy;
 const char* kSubcommandsHelp =
     "子命令:\n"
     "  db       init|seed|backup|restore\n"
-    "  person   add|list|show|name|relation|tree|remove\n"
+    "  person   add|update|list|show|name|relation|tree|remove\n"
     "  book     show|update\n"
-    "  branch   add|list|show|remove\n"
-    "  place    add|list|show|remove\n"
-    "  union    add|list|show|remove\n"
-    "  event    add|list|show|remove\n"
-    "  migration add|list|show|remove\n"
-    "  source   add|list|show|remove\n"
-    "  citation add|list|show|remove|migrate-notes\n"
-    "  document add|list|show|search|remove\n"
+    "  branch   add|update|list|show|remove\n"
+    "  place    add|update|list|show|remove\n"
+    "  union    add|update|list|show|remove\n"
+    "  event    add|update|list|show|history|revert|remove\n"
+    "  migration add|update|list|show|remove\n"
+    "  source   add|update|list|show|remove\n"
+    "  citation add|update|list|show|remove|migrate-notes\n"
+    "  document add|update|list|show|search|remove\n"
     "  poem     set|show|check\n"
     "  date     convert|lunar|terms|era|info\n"
     "  io       import gedcom|export gedcom|export tree|export chart|export book|export layout|validate\n"
-    "  bench";
+    "  bench\n"
+    "\n批处理（agent 可写接口）:\n"
+    "  genea --db <path> --input - < commands.json\n"
+    "  stdin/文件为 JSON 数组，元素为 argv 数组或 {id, argv} 对象\n"
+    "  逐条执行并回报 exit_code；--stop-on-error 遇错即停\n"
+    "  更新类命令用 --json '<字段补丁>'，必须带 rev（乐观锁）\n"
+    "  --actor/--reason 写入事件修订记录（actor 自报，非鉴权凭据）\n"
+    "  event history <id> 查修订；event revert <id> --to <rev> 撤销该次变更";
 
 // 退出码映射 / 错误输出 / cxxopts 适配 / 开库 / 日期解析见 cli_util.hpp
 // （与 cmd_entity.cpp 共用）。
@@ -1025,6 +1034,14 @@ int run(std::vector<std::string> raw_args) {
        cxxopts::value<std::string>()->default_value("genealogy.db"))
       ("format", "输出格式: text|json",
        cxxopts::value<std::string>()->default_value("text"))
+      ("input", "从 stdin(-) 或文件读 JSON 命令数组逐条执行",
+       cxxopts::value<std::string>())
+      ("stop-on-error", "批处理遇错即停（默认逐条继续）",
+       cxxopts::value<bool>()->default_value("false")->implicit_value("true"))
+      ("actor", "操作者标签（自报，非鉴权凭据；用于事件修订记录）",
+       cxxopts::value<std::string>())
+      ("reason", "变更原因（用于事件修订记录）",
+       cxxopts::value<std::string>())
       ("v,verbose", "详细输出");
   global.allow_unrecognised_options();
 
@@ -1065,6 +1082,16 @@ int run(std::vector<std::string> raw_args) {
     std::cout << "子命令帮助: genea " << cmd << " <子命令> --help\n";
     return 0;
   }
+  // 批处理模式：命令数组来自 stdin/文件，argv 里没有子命令。
+  // 必须在 unmatched.empty() 检查之前分派，否则会先打印帮助并 return 2。
+  if (g.count("input")) {
+    return genea_cli::run_batch(
+        g["input"].as<std::string>(), g["db"].as<std::string>(),
+        g["format"].as<std::string>(), g["stop-on-error"].as<bool>(),
+        g.count("actor") ? g["actor"].as<std::string>() : std::string{},
+        g.count("reason") ? g["reason"].as<std::string>() : std::string{});
+  }
+
   if (unmatched.empty()) {
     std::cout << global.help() << "\n" << kSubcommandsHelp;
     return 2;
@@ -1078,14 +1105,33 @@ int run(std::vector<std::string> raw_args) {
   }
 
   const std::string command = unmatched[0];
-  const std::vector<std::string> rest(unmatched.begin() + 1, unmatched.end());
+  std::vector<std::string> rest(unmatched.begin() + 1, unmatched.end());
   if (rest.empty() && command != "bench") {
     std::cerr << "用法错误: " << command << " 缺少子命令\n";
     return 2;
   }
   const std::string sub = rest.empty() ? std::string{} : rest[0];
-  const std::vector<std::string> args(
+  std::vector<std::string> args(
       rest.empty() ? rest.end() : rest.begin() + 1, rest.end());
+
+  // --actor/--reason 由全局解析器消费，事件写命令需要把它交回子命令解析器。
+  if (command == "event" &&
+      (sub == "update" || sub == "remove" || sub == "revert")) {
+    // update 由 cmd_entity_update 消费 args；remove/revert 由 cmd_event
+    // 消费整个 rest（含子命令）。两处都注入，避免标签在后者丢失。
+    auto inject = [&g](std::vector<std::string>& dst) {
+      if (g.count("actor")) {
+        dst.push_back("--actor");
+        dst.push_back(g["actor"].as<std::string>());
+      }
+      if (g.count("reason")) {
+        dst.push_back("--reason");
+        dst.push_back(g["reason"].as<std::string>());
+      }
+    };
+    inject(args);
+    inject(rest);
+  }
 
   try {
     // bench 无子命令（其余命令组才是 add/list/… 结构），但必须放在 try 内：
@@ -1106,12 +1152,23 @@ int run(std::vector<std::string> raw_args) {
     }
     if (command == "person") {
       if (sub == "add") return cmd_person_add(args, db_path, format);
+      if (sub == "update")
+        return genea_cli::cmd_person_update(args, db_path, format);
       if (sub == "name") return cmd_person_name(args, db_path, format);
       if (sub == "list") return cmd_person_list(args, db_path, format);
       if (sub == "show") return cmd_person_show(args, db_path, format);
       if (sub == "relation") return cmd_person_relation(args, db_path, format);
       if (sub == "tree") return cmd_person_tree(args, db_path, format);
       if (sub == "remove") return cmd_person_remove(args, db_path, format);
+    }
+    // 统一字段补丁更新：这些实体组原本只有 add/list/show/remove，
+    // 在组命令分派前拦截 update；args 已不含子命令。
+    // book 已有专属 update，不在此列。
+    if (sub == "update" && (command == "branch" || command == "place" ||
+                            command == "union" || command == "event" ||
+                            command == "migration" || command == "source" ||
+                            command == "citation" || command == "document")) {
+      return genea_cli::cmd_entity_update(command, args, db_path, format);
     }
     // 实体命令组内部自己拆子命令（add/list/show/remove），故传 rest
     // （含子命令）；person/db 系列直接消费 options，传 args（不含子命令）。

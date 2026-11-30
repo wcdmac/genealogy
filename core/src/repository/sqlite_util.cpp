@@ -205,7 +205,7 @@ const char* citation_insert_sql() noexcept {
 
 const char* event_insert_sql() noexcept {
   return "INSERT INTO event(id, subject_type, subject_id, type, date, place_id,"
-         " description, created_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)";
+         " description, created_at, rev) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)";
 }
 
 void bind_person(sqlite3_stmt* st, const Person& p) {
@@ -290,6 +290,7 @@ void bind_event(sqlite3_stmt* st, const Event& e) {
   bind_opt_text(st, i++, e.place_id);
   bind_opt_text(st, i++, e.description);
   sqlite3_bind_text(st, i++, e.created_at.c_str(), -1, SQLITE_TRANSIENT);
+  sqlite3_bind_int(st, i++, e.rev);
 }
 
 void bind_union_member(sqlite3_stmt* st, const std::string& union_id,

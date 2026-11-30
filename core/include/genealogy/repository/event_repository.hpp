@@ -18,7 +18,8 @@ struct EventFilter {
   std::optional<std::string> cursor;
 };
 
-// 事件仓储（event 表无 rev：事件为追加型事实，修正以新事件+描述为准）。
+// 事件仓储（event 表带 rev 乐观锁；created_at 为创建事实，任何更新路径
+// 都不得改写）。 revisions 由 EventService 在同一事务内写入。
 class EventRepository {
  public:
   explicit EventRepository(Database& db);
@@ -26,6 +27,7 @@ class EventRepository {
   Result<std::vector<Event>> list(const EventFilter& filter) const;
   Result<Event> get(const std::string& id) const;
   Result<Event> insert(Event event);
+  Result<Event> update(Event event);
   Result<void> remove(const std::string& id);
 
  private:

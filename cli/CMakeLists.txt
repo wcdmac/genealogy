@@ -3,6 +3,8 @@
 add_executable(genea
   ${CMAKE_SOURCE_DIR}/shared/app.manifest
   src/main.cpp
+  src/cmd_agent.cpp
+  src/cmd_update.cpp
   src/cmd_entity.cpp
   src/cmd_poem.cpp
   src/cmd_io.cpp
@@ -34,6 +36,8 @@ if(BUILD_TESTS)
     add_executable(genealogy-cli-tests
     tests/test_cli.cpp
     src/main.cpp
+    src/cmd_agent.cpp
+    src/cmd_update.cpp
     src/cmd_entity.cpp
     src/cmd_poem.cpp
     src/cmd_io.cpp

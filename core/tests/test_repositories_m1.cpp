@@ -1,5 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include <sqlite3.h>
+
 #include <filesystem>
 #include <string>
 #include <system_error>
@@ -13,12 +15,15 @@
 #include <genealogy/repository/branch_repository.hpp>
 #include <genealogy/repository/database.hpp>
 #include <genealogy/repository/book_repository.hpp>
+#include <genealogy/repository/embedded_schema.hpp>
 #include <genealogy/repository/event_repository.hpp>
+#include <genealogy/repository/event_revision_repository.hpp>
 #include <genealogy/repository/person_repository.hpp>
 #include <genealogy/repository/place_repository.hpp>
 #include <genealogy/repository/union_repository.hpp>
 #include <genealogy/service/person_service.hpp>
 #include <genealogy/ulid.hpp>
+#include <genealogy/util/sha256.hpp>
 
 using namespace genealogy;
 
@@ -285,6 +290,110 @@ TEST_CASE("事件仓储：筛选与删除", "[repo][event]") {
   const auto after = repo.list(by_subject);
   REQUIRE(after);
   REQUIRE(after->size() == 1);
+
+  cleanup_db(path);
+}
+
+TEST_CASE("事件仓储：原地更新不改写 created_at", "[repo][event]") {
+  const auto path = temp_db_path();
+  auto opened = Database::open(path);
+  REQUIRE(opened);
+  PersonService persons(*opened);
+  EventRepository repo(*opened);
+
+  Person p;
+  p.family_name = "陈";
+  p.given_name = "文远";
+  const auto person = persons.create_person(p);
+  REQUIRE(person);
+
+  Event e;
+  e.subject_type = EventSubjectType::Person;
+  e.subject_id = person->id;
+  e.type = EventType::Annotation;
+  e.description = "原描述";
+  const auto created = repo.insert(e);
+  REQUIRE(created);
+  REQUIRE(created->rev == 1);
+
+  Event edited = *created;
+  edited.description = "校订后描述";
+  edited.created_at = "伪造创建时间";
+  const auto updated = repo.update(edited);
+  REQUIRE(updated);
+  REQUIRE(updated->rev == 2);
+
+  const auto reloaded = repo.get(created->id);
+  REQUIRE(reloaded);
+  REQUIRE(reloaded->description.value() == "校订后描述");
+  REQUIRE(reloaded->created_at == created->created_at);
+  REQUIRE(reloaded->rev == 2);
+
+  // 陈旧 rev 与不存在的 id 都走乐观锁冲突口径。
+  Event stale = *created;
+  stale.description = "并发覆盖尝试";
+  const auto conflicted = repo.update(stale);
+  REQUIRE_FALSE(conflicted);
+  REQUIRE(conflicted.error().code() == ErrorCode::Conflict);
+
+  Event missing = edited;
+  missing.id = "7ZZZZZZZZZZZZZZZZZZZZZZZZZ";
+  const auto r = repo.update(missing);
+  REQUIRE_FALSE(r);
+  REQUIRE(r.error().code() == ErrorCode::Conflict);
+
+  cleanup_db(path);
+}
+
+TEST_CASE("迁移 0009：老库升级补 rev 与基线修订", "[migration][event]") {
+  const auto path = temp_db_path();
+  sqlite3* raw = nullptr;
+  REQUIRE(sqlite3_open(path.string().c_str(), &raw) == SQLITE_OK);
+
+  const auto* ms = embedded_schema::migrations();
+  const auto count = embedded_schema::migration_count();
+  REQUIRE(count >= 9);
+  for (std::size_t i = 0; i < 8; ++i) {
+    REQUIRE(sqlite3_exec(raw, ms[i].sql, nullptr, nullptr, nullptr) == SQLITE_OK);
+  }
+  REQUIRE(sqlite3_exec(
+              raw,
+              "CREATE TABLE _schema_migrations ("
+              " name TEXT PRIMARY KEY, applied_at TEXT NOT NULL,"
+              " checksum TEXT NOT NULL)",
+              nullptr, nullptr, nullptr) == SQLITE_OK);
+  for (std::size_t i = 0; i < 8; ++i) {
+    const std::string sql =
+        std::string("INSERT INTO _schema_migrations(name,applied_at,checksum)"
+                    " VALUES('") +
+        ms[i].name + "','2026-01-01T00:00:00Z','" +
+        sha256_hex(ms[i].sql) + "')";
+    REQUIRE(sqlite3_exec(raw, sql.c_str(), nullptr, nullptr, nullptr) ==
+            SQLITE_OK);
+  }
+
+  const std::string eid = generate_ulid();
+  const std::string insert =
+      "INSERT INTO event(id,subject_type,subject_id,type,date,place_id,"
+      " description,created_at) VALUES('" +
+      eid + "','person','01M8NQP8WZ4T8C082P7ADQZVJN','annotation',NULL,NULL,"
+      "'老库事件','2026-01-01T00:00:00Z')";
+  REQUIRE(sqlite3_exec(raw, insert.c_str(), nullptr, nullptr, nullptr) ==
+          SQLITE_OK);
+  REQUIRE(sqlite3_close(raw) == SQLITE_OK);
+
+  auto opened = Database::open(path);
+  REQUIRE(opened);
+  REQUIRE(opened->schema_version() == 9);
+  EventRepository events(*opened);
+  const auto migrated = events.get(eid);
+  REQUIRE(migrated);
+  REQUIRE(migrated->rev == 1);
+  EventRevisionRepository revisions(*opened);
+  const auto history = revisions.list(eid);
+  REQUIRE(history);
+  REQUIRE(history->size() == 1);
+  REQUIRE((*history)[0].op == EventRevisionOp::Baseline);
 
   cleanup_db(path);
 }

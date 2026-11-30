@@ -3,7 +3,10 @@
 #include <genealogy/io/backup_service.hpp>
 #include <genealogy/repository/transaction.hpp>
 #include <genealogy/repository/person_repository.hpp>
+#include <genealogy/repository/event_repository.hpp>
+#include <genealogy/repository/event_revision_repository.hpp>
 #include <genealogy/ulid.hpp>
+#include <genealogy/util/time.hpp>
 
 #include <sqlite3.h>
 
@@ -211,10 +214,41 @@ Result<MergeResult> MergeService::merge(const std::string& winner_id,
   // Transaction 内部已持 write_mutex，无需再手动 unique_lock。
   Transaction transaction(*db_);
   if (transaction.error()) return transaction.error().value();
+
+  // 合并会绕过 EventService 直接改写 event.subject_id，必须自行留下修订
+  // 记录并推进 rev，否则并发方察觉不到主体已被批量重写。
+  {
+    EventFilter filter;
+    filter.subject_type = EventSubjectType::Person;
+    filter.subject_id = loser_id;
+    filter.limit = 100000;
+    EventRepository events(*db_);
+    auto found = events.list(filter);
+    if (!found) return found.error();
+    EventRevisionRepository revisions(*db_);
+    for (const Event& e : *found) {
+      Event after = e;
+      after.subject_id = winner_id;
+      after.rev = e.rev + 1;
+      EventRevision r;
+      r.event_id = e.id;
+      r.rev = after.rev;
+      r.op = EventRevisionOp::Update;
+      r.before_json = to_json(e).dump();
+      r.after_json = to_json(after).dump();
+      r.actor = "system:merge";
+      r.reason = "合并 " + loser_id + " → " + winner_id;
+      r.changed_at = utc_now_iso();
+      auto inserted = revisions.insert(r);
+      if (!inserted) return inserted.error();
+    }
+  }
+
   const char* sqls[] = {
       "UPDATE parent_child SET parent_id=? WHERE parent_id=?",
       "UPDATE union_member SET person_id=? WHERE person_id=?",
-      "UPDATE event SET subject_id=? WHERE subject_type='person' AND subject_id=?",
+      "UPDATE event SET subject_id=?, rev=rev+1"
+      " WHERE subject_type='person' AND subject_id=?",
       "UPDATE migration SET subject_id=? WHERE subject_type='person' AND subject_id=?",
       "UPDATE citation SET subject_id=? WHERE subject_type='person' AND subject_id=?",
       "UPDATE attachment SET subject_id=? WHERE subject_type='person' AND subject_id=?",

@@ -18,6 +18,7 @@
 #include <genealogy/error.hpp>
 #include <genealogy/model/branch.hpp>
 #include <genealogy/model/event.hpp>
+#include <genealogy/model/event_revision.hpp>
 #include <genealogy/model/place.hpp>
 #include <genealogy/model/union.hpp>
 #include <genealogy/repository/database.hpp>
@@ -119,6 +120,14 @@ void print_event_text(const Event& v) {
   if (v.date) std::cout << "\t" << v.date->display();
   if (v.place_id) std::cout << "\t地点=" << *v.place_id;
   if (v.description) std::cout << "\t" << *v.description;
+  std::cout << "\trev=" << v.rev << "\n";
+}
+
+void print_event_revision_text(const EventRevision& r) {
+  std::cout << "rev=" << r.rev << "\t" << to_string(r.op) << "\t"
+            << r.changed_at;
+  if (r.actor) std::cout << "\tactor=" << *r.actor;
+  if (r.reason) std::cout << "\t" << *r.reason;
   std::cout << "\n";
 }
 
@@ -479,7 +488,8 @@ int cmd_union(const std::vector<std::string>& args, const std::string& db_path,
 
 int cmd_event(const std::vector<std::string>& args, const std::string& db_path,
               const std::string& format) {
-  if (args.empty()) return usage("genea event <add|list|show|remove> ...");
+  if (args.empty())
+    return usage("genea event <add|list|show|update|history|revert|remove> ...");
   const std::string sub = args[0];
   const std::vector<std::string> rest(args.begin() + 1, args.end());
 
@@ -560,7 +570,11 @@ int cmd_event(const std::vector<std::string>& args, const std::string& db_path,
 
   if (sub == "show" || sub == "remove") {
     cxxopts::Options opts("genea event " + sub, "事件详情/删除");
-    opts.add_options()("id", "事件 ID", cxxopts::value<std::string>());
+    opts.add_options()
+        ("id", "事件 ID", cxxopts::value<std::string>())
+        ("actor", "操作者标签（自报，非鉴权凭据）",
+         cxxopts::value<std::string>())
+        ("reason", "变更原因", cxxopts::value<std::string>());
     opts.parse_positional({"id"});
     const auto r = parse_args(opts, rest);
     if (!r.count("id")) return usage("genea event " + sub + " <id>");
@@ -568,7 +582,10 @@ int cmd_event(const std::vector<std::string>& args, const std::string& db_path,
     if (sub == "show") {
       return print_one(svc.get_event(id), format, print_event_text);
     }
-    auto removed = svc.remove_event(id);
+    EventChangeContext ctx;
+    if (r.count("actor")) ctx.actor = r["actor"].as<std::string>();
+    if (r.count("reason")) ctx.reason = r["reason"].as<std::string>();
+    auto removed = svc.remove_event(id, ctx);
     if (!removed) {
       print_error(removed.error());
       return exit_code_for(removed.error());
@@ -581,8 +598,41 @@ int cmd_event(const std::vector<std::string>& args, const std::string& db_path,
     return 0;
   }
 
+  if (sub == "history") {
+    cxxopts::Options opts("genea event history", "事件修订历史");
+    opts.add_options()
+        ("id", "事件 ID", cxxopts::value<std::string>())
+        ("limit", "返回条数", cxxopts::value<int>()->default_value("50"));
+    opts.parse_positional({"id"});
+    const auto r = parse_args(opts, rest);
+    if (!r.count("id")) return usage("genea event history <id>");
+    return print_list(svc.event_history(r["id"].as<std::string>(),
+                                        r["limit"].as<int>()),
+                      format, print_event_revision_text);
+  }
+
+  if (sub == "revert") {
+    cxxopts::Options opts("genea event revert", "回退到某次修订之前");
+    opts.add_options()
+        ("id", "事件 ID", cxxopts::value<std::string>())
+        ("to", "目标修订号", cxxopts::value<int>())
+        ("actor", "操作者标签（自报，非鉴权凭据）",
+         cxxopts::value<std::string>())
+        ("reason", "变更原因", cxxopts::value<std::string>());
+    opts.parse_positional({"id"});
+    const auto r = parse_args(opts, rest);
+    if (!r.count("id") || !r.count("to"))
+      return usage("genea event revert <id> --to <rev>");
+    EventChangeContext ctx;
+    if (r.count("actor")) ctx.actor = r["actor"].as<std::string>();
+    if (r.count("reason")) ctx.reason = r["reason"].as<std::string>();
+    return print_one(svc.revert_event(r["id"].as<std::string>(),
+                                      r["to"].as<int>(), ctx),
+                     format, print_event_text);
+  }
+
   return usage("未知子命令: event " + sub +
-               "（支持: add|list|show|remove）");
+               "（支持: add|list|show|update|history|revert|remove）");
 }
 
 }  // namespace genea_cli

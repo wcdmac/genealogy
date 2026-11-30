@@ -29,6 +29,7 @@ add_executable(genealogy-core-tests
 target_link_libraries(genealogy-core-tests
   PRIVATE
     genealogy-core
+    genealogy-sqlite3
     Catch2::Catch2WithMain
 )
 

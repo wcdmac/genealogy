@@ -94,7 +94,53 @@ nlohmann::json to_json(const Event& v) {
   if (v.place_id) j["place_id"] = *v.place_id;
   if (v.description) j["description"] = *v.description;
   j["created_at"] = v.created_at;
+  j["rev"] = v.rev;
   return j;
+}
+
+Result<Event> event_from_json(const nlohmann::json& j) {
+  if (!j.is_object()) return invalid_argument("event json 必须是对象");
+  Event e;
+  try {
+    if (const auto it = j.find("id"); it != j.end() && !it->is_null()) {
+      e.id = it->get<std::string>();
+    }
+    if (const auto it = j.find("subject_type"); it != j.end() && !it->is_null()) {
+      auto st = event_subject_from_string(it->get<std::string>());
+      if (!st) return invalid_argument("未知 subject_type");
+      e.subject_type = *st;
+    }
+    const auto sub = j.find("subject_id");
+    if (sub == j.end() || !sub->is_string() || sub->get<std::string>().empty()) {
+      return invalid_argument("subject_id 必填");
+    }
+    e.subject_id = sub->get<std::string>();
+    if (const auto it = j.find("type"); it != j.end() && !it->is_null()) {
+      auto t = event_type_from_string(it->get<std::string>());
+      if (!t) return invalid_argument("未知事件 type");
+      e.type = *t;
+    }
+    if (const auto it = j.find("date"); it != j.end() && !it->is_null()) {
+      auto d = GenealogyDate::from_json(*it);
+      if (!d) return d.error();
+      e.date = *d;
+    }
+    if (const auto it = j.find("place_id"); it != j.end() && !it->is_null()) {
+      e.place_id = it->get<std::string>();
+    }
+    if (const auto it = j.find("description"); it != j.end() && !it->is_null()) {
+      e.description = it->get<std::string>();
+    }
+    if (const auto it = j.find("created_at"); it != j.end() && !it->is_null()) {
+      e.created_at = it->get<std::string>();
+    }
+    if (const auto it = j.find("rev"); it != j.end() && !it->is_null()) {
+      e.rev = it->get<int>();
+    }
+  } catch (const std::exception&) {
+    return invalid_argument("event json 字段类型错误");
+  }
+  return e;
 }
 
 }  // namespace genealogy

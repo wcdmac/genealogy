@@ -113,6 +113,7 @@ target_sources(genealogy-core
     src/model/person_name.cpp
     src/model/union.cpp
     src/model/event.cpp
+    src/model/event_revision.cpp
     src/model/migration.cpp
     src/model/generation_poem.cpp
     src/repository/sqlite_util.cpp
@@ -128,6 +129,7 @@ target_sources(genealogy-core
     src/repository/person_name_repository.cpp
     src/repository/union_repository.cpp
     src/repository/event_repository.cpp
+    src/repository/event_revision_repository.cpp
     src/repository/migration_repository.cpp
     src/repository/generation_poem_repository.cpp
     src/service/person_service.cpp
