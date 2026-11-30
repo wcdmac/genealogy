@@ -161,9 +161,13 @@ include(CPack)
 # P0：随包完整 CJK 字体（GUI 与 F0 出版共用，避免缺字）。
 # 装到 bin/fonts/ 与 GUI exe 同目录——font.cpp 的 bundled_font_candidates()
 # 首选该路径；OFL 全文与来源说明一并安装。
+# *.ttf 是 PDF 直出专用（libharu 的 TrueType 装载器不支持思源 OTF 的
+# CFF 轮廓）；11-29 新增字体时漏登记 PATTERN，交付包缺它则 PDF 导出
+# 在用户机器上必然失败（源码目录的 assets/fonts 不在交付包里）。
 install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/"
         DESTINATION bin/fonts
-        FILES_MATCHING PATTERN "*.otf" PATTERN "*.txt" PATTERN "README.md")
+        FILES_MATCHING PATTERN "*.otf" PATTERN "*.ttf"
+                       PATTERN "*.txt" PATTERN "README.md")
 
 # Windows 运行时 DLL 统一收进包的 bin/。server/gui 的 POST_BUILD 已把
 # vcpkg DLL 全量拷到 build/bin，这里 install 期 glob 收集。

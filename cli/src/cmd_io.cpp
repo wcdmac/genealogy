@@ -27,9 +27,68 @@
 #include <system_error>
 #include <vector>
 
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX  // windows.h 的 min/max 宏会破坏 std::max/std::min
+#endif
+#include <windows.h>
+#elif defined(__APPLE__)
+#include <mach-o/dyld.h>
+#else
+#include <unistd.h>
+#endif
+
 #include <genealogy/calendar/era.hpp>
 #include <genealogy/io/book_html.hpp>
 #include <genealogy/io/chart_svg.hpp>
+
+namespace {
+// 出版字体目录：安装布局必须优先 exe 同目录 fonts/——交付包从任意 cwd
+// 启动时，"fonts" 相对路径找不到字体（GUI 早有 GetModuleFileNameW 版本，
+// CLI 此前只有 cwd 候选，双击 exe/任意目录启动导谱书必失败）。
+std::string bundled_font_dir() {
+  namespace fs = std::filesystem;
+  std::error_code ec;
+#if defined(_WIN32)
+  wchar_t exe[MAX_PATH] = {};
+  const DWORD n = ::GetModuleFileNameW(nullptr, exe, MAX_PATH);
+  if (n > 0 && n < MAX_PATH) {
+    // 宽→UTF-8（与 main.cpp 同一规范 API，中文路径不丢字）
+    const int bytes = ::WideCharToMultiByte(CP_UTF8, 0, exe, n, nullptr, 0,
+                                            nullptr, nullptr);
+    std::string exe_path;
+    if (bytes > 0) {
+      // bytes 含结尾 NUL，std::string 长度取 bytes-1（与 main.cpp 同口径）
+      exe_path.resize(static_cast<std::size_t>(bytes - 1));
+      ::WideCharToMultiByte(CP_UTF8, 0, exe, n, exe_path.data(), bytes,
+                            nullptr, nullptr);
+    }
+    const fs::path candidate = fs::path(exe_path).parent_path() / "fonts";
+    if (fs::is_directory(candidate, ec)) return candidate.string();
+  }
+#elif defined(__APPLE__)
+  // macOS 交付包为 dmg：字体在 exe 同目录 fonts/
+  char buf[4096] = {};
+  std::uint32_t n = sizeof(buf);
+  if (_NSGetExecutablePath(buf, &n) == 0) {
+    const fs::path candidate = fs::path(buf).parent_path() / "fonts";
+    if (fs::is_directory(candidate, ec)) return candidate.string();
+  }
+#else
+  char buf[4096] = {};
+  const ssize_t n = ::readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+  if (n > 0) {
+    buf[n] = '\0';
+    const fs::path candidate = fs::path(buf).parent_path() / "fonts";
+    if (fs::is_directory(candidate, ec)) return candidate.string();
+  }
+#endif
+  // 开发期候选（源码树内运行）
+  if (fs::is_directory("build/bin/fonts", ec)) return "build/bin/fonts";
+  if (fs::is_directory("assets/fonts", ec)) return "assets/fonts";
+  return "fonts";
+}
+}  // namespace
 #include <genealogy/io/layout_svg.hpp>
 #include <genealogy/io/book_pdf.hpp>
 #include <genealogy/io/gedcom_persist.hpp>
@@ -1131,16 +1190,9 @@ int cmd_export_layout(const std::vector<std::string>& args,
     namespace fs = std::filesystem;
     const std::string font_dir = r.count("font-dir")
         ? r["font-dir"].as<std::string>()
-        : std::string("assets/fonts");
+        : bundled_font_dir();
     std::error_code fec;
     fs::path font_path = fs::path(font_dir) / "NotoSansSC-Regular.ttf";
-    if (!fs::exists(font_path, fec)) {
-      // 兜底 1：安装布局 exe 同目录 fonts/；兜底 2：cwd assets/fonts
-      font_path = fs::path("fonts") / "NotoSansSC-Regular.ttf";
-      if (!fs::exists(font_path, fec)) {
-        font_path = fs::path("assets/fonts") / "NotoSansSC-Regular.ttf";
-      }
-    }
     if (!fs::exists(font_path, fec)) {
       std::cerr << "用法错误: 找不到 TTF 字体 NotoSansSC-Regular.ttf（--font-dir 指定）\n"
                 << "PDF 直出需 TrueType 形态；SVG 路径不受影响（去掉 --pdf）\n";
@@ -1409,16 +1461,9 @@ int cmd_export_book(const std::vector<std::string>& args,
   opt.landscape = r["landscape"].as<bool>();
   opt.embed_fonts = !r["no-embed-fonts"].as<bool>();
   opt.respect_privacy = r["respect-privacy"].as<bool>();
-  if (r.count("font-dir")) {
-    opt.font_dir = r["font-dir"].as<std::string>();
-  } else {
-    // 与 GUI font.cpp 同策略：安装后 exe 同目录 fonts/，开发期 cwd assets/fonts
-    namespace fs = std::filesystem;
-    std::error_code ec;
-    if (fs::is_directory("build/bin/fonts", ec)) opt.font_dir = "build/bin/fonts";
-    else if (fs::is_directory("assets/fonts", ec)) opt.font_dir = "assets/fonts";
-    else opt.font_dir = "fonts";  // 安装布局：相对 cwd 或由调用方 --font-dir 指定
-  }
+  opt.font_dir = r.count("font-dir")
+      ? r["font-dir"].as<std::string>()
+      : bundled_font_dir();
   // P2 整合：--use-layout 时改走古籍版式引擎（共享页布局与夹注续排）。
   // 从数据库人物生成标记节点：世代标题 + 每人一行，行传作为夹注。
   if (r["use-layout"].as<bool>()) {
